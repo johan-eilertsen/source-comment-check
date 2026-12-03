@@ -39,6 +39,84 @@ class CommentCheckTests(unittest.TestCase):
         self.assertEqual(status, result.returncode, result.stderr)
         return result.stderr
 
+    def run_github_event(self, event, ref, base, head, *, status, directory=None):
+        env = dict(self.env, CHECK_SOURCE=str(CHECK.parent), GITHUB_EVENT_NAME=event,
+                   GITHUB_REF=ref, BASE=base, HEAD_REVISION=head)
+        result = subprocess.run(["bash", CHECK.with_name("check_github_event.sh"), sys.executable],
+                                cwd=directory or self.root, env=env, capture_output=True, text=True)
+        self.assertEqual(status, result.returncode, result.stderr)
+        return result.stderr
+
+    def test_installed_hook_checks_staged_changes_after_reinstallation(self):
+        self.env["GIT_CONFIG_GLOBAL"] = str(self.root / ".git" / "test-global.gitconfig")
+        installer = CHECK.with_name("install_hook.py")
+        for _ in range(2):
+            subprocess.run([sys.executable, installer], cwd=self.root, env=self.env,
+                           check=True, capture_output=True, text=True)
+        self.assertEqual(self.git("hook", "list", "pre-commit").splitlines(), ["source-comment-check"])
+
+        clean = "export const value = 1;\n"
+        violation = clean + "// explain the implementation\n"
+        self.stage("app.js", clean)
+        (self.root / "app.js").write_text(violation, encoding="utf-8")
+        accepted = self.commit()
+        self.assertEqual(self.git("show", "HEAD:app.js"), clean.strip())
+
+        self.stage("app.js", violation)
+        (self.root / "app.js").write_text(clean, encoding="utf-8")
+        rejected = subprocess.run(["git", "commit", "-qm", "reject staged comment"], cwd=self.root,
+                                  env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(rejected.stderr.count("app.js:2:"), 1, rejected.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD"), accepted)
+
+    def test_pull_request_checks_only_the_topic_in_a_shallow_merge(self):
+        self.stage("base.js", "export const base = 1;\n")
+        event_base = self.commit()
+        self.git("branch", "topic")
+        self.stage("upstream.js", "// already on target\n")
+        self.commit()
+        self.stage("base.js", "export const base = 2;\n")
+        target = self.commit()
+
+        self.git("checkout", "-q", "topic")
+        self.stage("topic.js", "export const topic = 1;\n")
+        clean = self.commit()
+        self.stage("topic.js", "export const topic = 1;\n// new on topic\n")
+        violation = self.commit()
+        for branch, tip, status in (("clean-merge", clean, 0), ("rejected-merge", violation, 1)):
+            with self.subTest(branch=branch), tempfile.TemporaryDirectory() as checkout:
+                self.git("checkout", "-qb", branch, target)
+                self.git("merge", "-q", "--no-ff", "-m", "Test merge", tip)
+                merge = self.git("rev-parse", "HEAD")
+                self.git("clone", "-q", "--depth=2", "--branch", branch, self.root.as_uri(), checkout)
+                self.assertEqual(set(self.git("-C", checkout, "rev-list", "HEAD").splitlines()),
+                                 {merge, target, tip})
+                output = self.run_github_event("pull_request", "refs/pull/1/merge", event_base,
+                                               merge, status=status, directory=checkout)
+                self.assertNotIn("upstream.js", output)
+                if status:
+                    self.assertIn("topic.js:2:", output)
+
+    def test_push_checks_the_event_range_or_the_whole_new_branch(self):
+        self.stage("existing.js", "// already on this branch\n")
+        before = self.commit()
+        self.stage("app.js", "export const value = 1;\n")
+        head = self.commit()
+
+        ref = "refs/heads/feature"
+        self.run_github_event("push", ref, before, head, status=0)
+        first_push = self.run_github_event("push", ref, "0" * len(head), head, status=1)
+        self.assertIn("existing.js:1:", first_push)
+
+        self.stage("app.js", "export const value = 1;\n// added in this push\n")
+        self.commit()
+        self.stage("other.js", "export const other = 1;\n")
+        later = self.commit()
+        output = self.run_github_event("push", ref, head, later, status=1)
+        self.assertIn("app.js:2:", output)
+        self.assertNotIn("existing.js", output)
+
     def test_unborn_repository_uses_staged_bytes(self):
         self.stage("app.js", "export const label = '// text';\n")
         (self.root / "app.js").write_text("// not staged\n")

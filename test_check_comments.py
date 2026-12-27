@@ -71,7 +71,7 @@ class CommentCheckTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), accepted)
 
     def test_pull_request_checks_only_the_topic_in_a_shallow_merge(self):
-        self.stage("base.js", "export const base = 1;\n")
+        self.stage("base.js", "export const base = 1; // old on topic\n")
         event_base = self.commit()
         self.git("branch", "topic")
         self.stage("upstream.js", "// already on target\n")
@@ -94,9 +94,9 @@ class CommentCheckTests(unittest.TestCase):
                                  {merge, target, tip})
                 output = self.run_github_event("pull_request", "refs/pull/1/merge", event_base,
                                                merge, status=status, directory=checkout)
-                self.assertNotIn("upstream.js", output)
-                if status:
-                    self.assertIn("topic.js:2:", output)
+                findings = [line.split(": ", 2)[1] for line in output.splitlines()
+                            if line.startswith("comment-check: ")]
+                self.assertEqual(findings, ["topic.js:2"] if status else [], output)
 
     def test_push_checks_the_event_range_or_the_whole_new_branch(self):
         self.stage("existing.js", "// already on this branch\n")

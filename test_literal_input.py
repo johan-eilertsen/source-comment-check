@@ -45,6 +45,20 @@ class LiteralInputTests(unittest.TestCase):
                 self.assert_findings(f"if node - <<'DOC' {suffix}; then\n// text\nDOC\ntrue\nfi\n", 2)
                 self.assert_findings(f"if cat <<'DOC' {suffix}; then\n# text\nDOC\ntrue\nfi\n")
 
+    def test_explicit_standard_input_preserves_following_shell_lines(self):
+        for redirect in ("0<<'DOC'", "0<< 'DOC'", "00<<'DOC'"):
+            with self.subTest(redirect=redirect):
+                self.assert_findings(f"python3 - {redirect}\n# explanation\nDOC\n# shell comment\n", 2, 4)
+        self.assert_findings("node 0<<-'DOC'\n\t// explanation\n\tDOC\n# shell comment\n", 2, 4)
+        self.assert_findings("python3 3<<'DOC'\n# data\nDOC\n# shell comment\n", 4)
+        self.assert_findings("cat 0<<'DOC'\n# data\nDOC\n# shell comment\n", 4)
+
+    def test_only_the_last_pipeline_command_receives_the_redirect(self):
+        self.assert_findings("cat | python3 - <<'DOC'\n# explanation\nDOC\n", 2)
+        self.assert_findings("cat | cat | node <<'DOC'\n// explanation\nDOC\n", 2)
+        self.assert_findings("cat | python3 file.py <<'DOC'\n# data\nDOC\n")
+        self.assert_findings("python3 - | cat <<'DOC'\n# data\nDOC\n")
+
     def test_program_directives_and_templates_remain_exempt(self):
         self.assert_findings(
             "python3 - <<'CODE';\n# noqa: F401\nvalue = '# text'\nCODE\n"

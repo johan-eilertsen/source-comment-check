@@ -340,6 +340,14 @@ QUOTED_DELIMITER = re.compile(r"""(['"])([\w.-]+)\1""")
 
 def _parse_shell_heredocs(source):
     root = SgRoot(source, "bash").root()
+    while "0<<" in source:
+        marker = root.find({"rule": {"kind": "heredoc_redirect", "regex": "^0+<<"}})
+        if not marker:
+            break
+        pos = marker.range().start.index
+        width = marker.text().index("<")
+        source = source[:pos] + " " * width + source[pos + width:]
+        root = SgRoot(source, "bash").root()
     if not root.find({"rule": {"kind": "ERROR"}}):
         return source, root
     lines = source.split("\n")
@@ -413,6 +421,8 @@ def _literal_program_violations(source, root):
     for redirect in root.find_all({"rule": {"kind": "heredoc_redirect"}}):
         statement = redirect.parent()
         command = statement.field("body") if statement.kind() == "redirected_statement" else None
+        if command and command.kind() == "pipeline":
+            command = command.children()[-1]
         if not command or command.kind() != "command":
             continue
         name = command.field("name")

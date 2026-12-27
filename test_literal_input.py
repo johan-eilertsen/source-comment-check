@@ -53,6 +53,10 @@ class LiteralInputTests(unittest.TestCase):
         self.assert_findings("python3 3<<'DOC'\n# data\nDOC\n# shell comment\n", 4)
         self.assert_findings("cat 0<<'DOC'\n# data\nDOC\n# shell comment\n", 4)
 
+    def test_explicit_input_with_a_command_separator(self):
+        self.assert_findings("if node 0<<'DOC'; then\n// explanation\nDOC\ntrue\nfi\n# shell\n", 2, 6)
+        self.assert_findings("cat 0<<'DOC' &\n# data\nDOC\nwait\n# shell\n", 5)
+
     def test_only_the_last_pipeline_command_receives_the_redirect(self):
         self.assert_findings("cat | python3 - <<'DOC'\n# explanation\nDOC\n", 2)
         self.assert_findings("cat | cat | node <<'DOC'\n// explanation\nDOC\n", 2)

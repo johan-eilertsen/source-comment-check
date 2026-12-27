@@ -341,7 +341,10 @@ QUOTED_DELIMITER = re.compile(r"""(['"])([\w.-]+)\1""")
 def _parse_shell_heredocs(source):
     root = SgRoot(source, "bash").root()
     while "0<<" in source:
-        marker = root.find({"rule": {"kind": "heredoc_redirect", "regex": "^0+<<"}})
+        marker = root.find({"rule": {
+            "any": [{"kind": "heredoc_redirect"}, {"kind": "heredoc_start"}],
+            "regex": "^0+<<",
+        }})
         if not marker:
             break
         pos = marker.range().start.index

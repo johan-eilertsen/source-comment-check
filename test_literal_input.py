@@ -59,6 +59,12 @@ class LiteralInputTests(unittest.TestCase):
         self.assert_findings("cat | python3 file.py <<'DOC'\n# data\nDOC\n")
         self.assert_findings("python3 - | cat <<'DOC'\n# data\nDOC\n")
 
+    def test_a_following_command_cannot_change_the_program_input(self):
+        self.assert_findings("node - <<'DOC'; echo done\n// explanation\nDOC\n", 2)
+        self.assert_findings("python3 <<'DOC'; cat <file\n# explanation\nDOC\n", 2)
+        self.assert_findings("python3 - <<'DOC' <file; echo done\n# data\nDOC\n")
+        self.assert_findings("cat <<'DOC'; python3 -\n# data\nDOC\n")
+
     def test_program_directives_and_templates_remain_exempt(self):
         self.assert_findings(
             "python3 - <<'CODE';\n# noqa: F401\nvalue = '# text'\nCODE\n"

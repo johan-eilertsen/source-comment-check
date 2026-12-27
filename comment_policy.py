@@ -408,6 +408,8 @@ def _program_reads_heredoc(source, command, redirect):
             if part.text() != "0":
                 return False
         elif kind == "ERROR":
+            if part.text() in {";", "&"}:
+                break
             return False
         elif not explicit_stdin and kind not in {"heredoc_redirect", "<<", "<<-", "heredoc_start"}:
             if part.text() != "-":

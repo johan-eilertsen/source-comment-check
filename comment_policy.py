@@ -388,6 +388,10 @@ def _redirects_stdin(part):
     return re.match(r"(?:0+[<>]|<)", part.text()) is not None
 
 
+def _recovered_separator(node):
+    return node and node.kind() == "ERROR" and node.text() in {";", "&", "|"}
+
+
 def _program_reads_heredoc(source, command, redirect):
     argument = command.field("argument")
     if argument and argument.text() != "-":
@@ -403,7 +407,7 @@ def _program_reads_heredoc(source, command, redirect):
                 return False
             destination = part.field("destination")
             extra = destination.next() if destination else None
-            if extra and extra.kind() == "ERROR" and extra.text() == "|":
+            if _recovered_separator(extra):
                 break
             if extra and not explicit_stdin:
                 return False
@@ -411,7 +415,7 @@ def _program_reads_heredoc(source, command, redirect):
             if part.text() != "0":
                 return False
         elif kind == "ERROR":
-            if part.text() in {";", "&"}:
+            if _recovered_separator(part):
                 break
             return False
         elif not explicit_stdin and kind not in {"heredoc_redirect", "<<", "<<-", "heredoc_start"}:

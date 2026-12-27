@@ -64,6 +64,8 @@ class LiteralInputTests(unittest.TestCase):
         self.assert_findings("python3 - | cat <<'DOC'\n# data\nDOC\n")
 
     def test_a_following_command_cannot_change_the_program_input(self):
+        self.assert_findings("python3 0<<'DOC' 2>&1; echo done\n# explanation\nDOC\n# shell\n", 2, 4)
+        self.assert_findings("python3 <<'DOC' >out file.py; echo done\n# data\nDOC\n")
         self.assert_findings("node - <<'DOC'; echo done\n// explanation\nDOC\n", 2)
         self.assert_findings("python3 <<'DOC'; cat <file\n# explanation\nDOC\n", 2)
         self.assert_findings("python3 - <<'DOC' <file; echo done\n# data\nDOC\n")

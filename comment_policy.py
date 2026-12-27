@@ -209,7 +209,10 @@ def _syntax_comments(language, source, *, workflow=False):
         return
     if language == "dockerfile":
         ensure_dockerfile_language()
-    root = SgRoot(source, language).root()
+    yield from _tree_comments(SgRoot(source, language).root(), language, workflow=workflow)
+
+
+def _tree_comments(root, language, *, workflow=False):
     kinds = COMMENT_KINDS.get(language, ("comment",))
     for match in root.find_all({"rule": {"any": [{"kind": kind} for kind in kinds]}}):
         if workflow and _workflow_version_note(match):
@@ -332,18 +335,107 @@ def _license_header_lines(source):
     return recognized
 
 
-def _literal_program_violations(source):
+QUOTED_DELIMITER = re.compile(r"""(['"])([\w.-]+)\1""")
+
+
+def _parse_shell_heredocs(source):
     root = SgRoot(source, "bash").root()
+    while "0<<" in source:
+        marker = root.find({"rule": {
+            "any": [{"kind": "heredoc_redirect"}, {"kind": "heredoc_start"}],
+            "regex": "^0+<<",
+        }})
+        if not marker:
+            break
+        pos = marker.range().start.index
+        width = marker.text().index("<")
+        source = source[:pos] + " " * width + source[pos + width:]
+        root = SgRoot(source, "bash").root()
+    if not root.find({"rule": {"kind": "ERROR"}}):
+        return source, root
+    lines = source.split("\n")
+    for start in reversed(root.find_all({"rule": {"kind": "heredoc_start"}})):
+        header = start.parent()
+        if header.kind() == "ERROR":
+            position = header.range().end
+        else:
+            separator_error = header.find({"rule": {"kind": "ERROR", "regex": "^[;&]"}})
+            if not separator_error or separator_error.range().start.line != start.range().end.line:
+                continue
+            position = separator_error.range().start
+        line = lines[position.line]
+        separator = re.fullmatch(r"[ \t]*(?:;[ \t]*(then|do)?|&)[ \t]*(#.*)?", line[position.column:])
+        delimiter = QUOTED_DELIMITER.fullmatch(start.text())
+        if not separator or not delimiter:
+            continue
+        strip_tabs = header.text().startswith("<<-")
+        for index in range(position.line + 1, len(lines)):
+            candidate = lines[index].lstrip("\t") if strip_tabs else lines[index]
+            if candidate != delimiter[2]:
+                continue
+            keyword, comment = separator.groups()
+            lines[position.line] = line[:position.column] + " " + (comment or "")
+            if keyword and index + 1 < len(lines):
+                lines[index + 1] = keyword + " " + lines[index + 1]
+            break
+    normalized = "\n".join(lines)
+    if normalized != source:
+        root = SgRoot(normalized, "bash").root()
+    return normalized, root
+
+
+def _redirects_stdin(part):
+    return re.match(r"(?:0+[<>]|<)", part.text()) is not None
+
+
+def _recovered_separator(node):
+    return node and node.kind() == "ERROR" and node.text() in {";", "&", "|"}
+
+
+def _program_reads_heredoc(source, command, redirect):
+    argument = command.field("argument")
+    if argument and argument.text() != "-":
+        return False
+    before = source[command.range().end.index:redirect.range().start.index]
+    explicit_stdin = argument is not None or bool(re.match(r"\s+-(?=\s|$)", before))
+    for part in redirect.parent().field_children("redirect") + redirect.children():
+        kind = part.kind()
+        if kind in {"heredoc_body", "pipeline", "&&", "||", "comment"}:
+            break
+        if kind in {"file_redirect", "herestring_redirect"}:
+            if part.parent() == redirect and _redirects_stdin(part):
+                return False
+            destination = part.field("destination")
+            extra = destination.next() if destination else None
+            if _recovered_separator(extra):
+                break
+            if extra and not explicit_stdin:
+                return False
+        elif kind == "file_descriptor":
+            if part.text() != "0":
+                return False
+        elif kind == "ERROR":
+            if _recovered_separator(part):
+                break
+            return False
+        elif not explicit_stdin and kind not in {"heredoc_redirect", "<<", "<<-", "heredoc_start"}:
+            if part.text() != "-":
+                return False
+            explicit_stdin = True
+    return True
+
+
+def _literal_program_violations(source, root):
     lines = source.split("\n")
     for redirect in root.find_all({"rule": {"kind": "heredoc_redirect"}}):
         statement = redirect.parent()
         command = statement.field("body") if statement.kind() == "redirected_statement" else None
+        if command and command.kind() == "pipeline":
+            command = command.children()[-1]
         if not command or command.kind() != "command":
             continue
-        name, argument = command.field("name"), command.field("argument")
-        if not name or (argument and argument.text() != "-"):
-            continue
-        if not re.fullmatch(r"(?:/[\w.+-]+)*/?[\w.-]+", name.text()):
+        name = command.field("name")
+        if not name or not re.fullmatch(r"(?:/[\w.+-]+)*/?[\w.-]+", name.text()):
             continue
         executable = name.text().rsplit("/", 1)[-1]
         if executable == "node":
@@ -353,12 +445,10 @@ def _literal_program_violations(source):
         else:
             continue
         parts = {child.kind(): child for child in redirect.children()}
-        if parts.keys() - {"<<", "<<-", "heredoc_start", "heredoc_body", "heredoc_end", "file_descriptor"}:
-            continue
-        if "file_descriptor" in parts and parts["file_descriptor"].text() != "0":
-            continue
         start, end = parts.get("heredoc_start"), parts.get("heredoc_end")
-        if not start or not end or not re.fullmatch(r"""(['"])[\w.-]+\1""", start.text()):
+        if not start or not end or not QUOTED_DELIMITER.fullmatch(start.text()):
+            continue
+        if not _program_reads_heredoc(source, command, redirect):
             continue
         first = start.range().end.line + 1
         body = lines[first:end.range().start.line]
@@ -377,8 +467,10 @@ def prohibited_comments(path: str, source: str, *, documentation_input=False):
     if GENERATED_HEADER.match(source.lstrip("\ufeff")):
         return
     if language == "bash" and "<<" in source:
-        yield from _literal_program_violations(source)
-    if language in LEXERS:
+        shell, root = _parse_shell_heredocs(source)
+        yield from _literal_program_violations(shell, root)
+        comments = _tree_comments(root, language)
+    elif language in LEXERS:
         comments = _lexed_comments(language, source)
     else:
         workflow = language == "yaml" and PurePosixPath(path).parent == PurePosixPath(".github/workflows")
